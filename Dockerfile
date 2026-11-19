@@ -4,7 +4,6 @@ WORKDIR /app
 
 # Dependency layer — cache-friendly: only rerun when package*.json changes
 COPY package*.json ./
-COPY patches ./patches/
 COPY prisma ./prisma/
 RUN npm ci --legacy-peer-deps && npm cache clean --force
 
@@ -31,7 +30,7 @@ COPY --from=builder /app/docs ./docs
 COPY --from=builder /app/tsconfig.json ./
 COPY --from=builder /app/next.config.ts ./
 COPY --from=builder /app/scripts ./scripts
-RUN sed -i 's/\r$//' scripts/docker-start.sh && mkdir -p data/media uploads
+RUN sed -i 's/\r$//' scripts/docker-start.sh && mkdir -p data/media data/auth uploads
 
 ENV NODE_ENV=production
 ENV PORT=3020
