@@ -15,6 +15,10 @@ COPY . .
 # Turbopack typecheck worker that was SIGSEGV'ing on Openship.
 ENV NODE_OPTIONS="--max-old-space-size=4096"
 ENV NEXT_TELEMETRY_DISABLED=1
+# Prisma requires DATABASE_URL at client init during SSG/metadata; build has no DB.
+# Runtime injects the real URL. Placeholder + skip flag keep the build quiet.
+ENV DATABASE_URL="mysql://build:build@127.0.0.1:3306/wa_akg_build"
+ENV SKIP_DB_METADATA=1
 RUN npx prisma generate && npm run build
 
 # Strip devDeps from node_modules after build

@@ -31,12 +31,20 @@ export const viewport: Viewport = {
 
 export async function generateMetadata(): Promise<Metadata> {
   let appName = "WA-AKG";
-  try {
-    // @ts-ignore
-    const config = await prisma.systemConfig.findUnique({ where: { id: "default" } });
-    if (config?.appName) appName = config.appName;
-  } catch (e) {
-    console.error("Failed to fetch system config for metadata:", e);
+  // Skip DB during image builds (no real DATABASE_URL / placeholder only).
+  const dbUrl = process.env.DATABASE_URL ?? "";
+  const canQueryDb =
+    Boolean(dbUrl) &&
+    !dbUrl.includes("wa_akg_build") &&
+    process.env.SKIP_DB_METADATA !== "1";
+  if (canQueryDb) {
+    try {
+      // @ts-ignore
+      const config = await prisma.systemConfig.findUnique({ where: { id: "default" } });
+      if (config?.appName) appName = config.appName;
+    } catch (e) {
+      console.error("Failed to fetch system config for metadata:", e);
+    }
   }
 
   const appDefaultTitle = `${appName} | Premium WhatsApp Gateway`;

@@ -17,18 +17,24 @@ export default async function Icon() {
     let letter = "W";
     let color = "#16a34a"; // green-600
 
-    try {
-        // Fetch system config
-        // @ts-ignore
-        const config = await prisma.systemConfig.findUnique({
-            where: { id: "default" }
-        });
+    const dbUrl = process.env.DATABASE_URL ?? "";
+    const canQueryDb =
+        Boolean(dbUrl) &&
+        !dbUrl.includes("wa_akg_build") &&
+        process.env.SKIP_DB_METADATA !== "1";
+    if (canQueryDb) {
+        try {
+            // @ts-ignore
+            const config = await prisma.systemConfig.findUnique({
+                where: { id: "default" }
+            });
 
-        if (config?.appName) {
-            letter = config.appName.charAt(0).toUpperCase();
+            if (config?.appName) {
+                letter = config.appName.charAt(0).toUpperCase();
+            }
+        } catch (e) {
+            console.error("Failed to fetch favicon config", e);
         }
-    } catch (e) {
-        console.error("Failed to fetch favicon config", e);
     }
 
     return new ImageResponse(
