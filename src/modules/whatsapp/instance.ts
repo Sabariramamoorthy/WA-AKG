@@ -310,7 +310,7 @@ export class WhatsAppInstance {
 
                 logger.success("Instance", `Session ${this.sessionId} connected and synced successfully`);
 
-                // On-demand backfill for chats that look behind (best-effort; WA may no-op).
+                // On-demand / full-history catch-up when the DB is behind the phone.
                 this.backfillStaleChats().catch((e) =>
                     logger.warn("Instance", `Stale chat backfill failed for ${this.sessionId}`, e)
                 );
@@ -353,14 +353,14 @@ export class WhatsAppInstance {
     }
 
     /**
-     * Ask WhatsApp for on-demand history on a few stale private chats.
-     * fetchMessageHistory pulls messages older than the given key; when the
-     * linked device is behind, this can still nudge the phone to ship chunks
-     * that land via messaging-history.set / messages.upsert.
+     * Ask WhatsApp to catch the linked device up when DB history is stale.
+     * 1) resync app-state collections
+     * 2) FULL_HISTORY_SYNC_ON_DEMAND (needs phone online + history sharing allowed)
+     * 3) per-chat HISTORY_SYNC_ON_DEMAND using millisecond cursors
      */
     private async backfillStaleChats() {
-        const sock = this.socket as WASocket | null;
-        if (!sock?.fetchMessageHistory) return;
+        const sock = this.socket as any;
+        if (!sock) return;
 
         const session = await prisma.session.findUnique({
             where: { sessionId: this.sessionId },
@@ -368,8 +368,42 @@ export class WhatsAppInstance {
         });
         if (!session) return;
 
-        // Prefer recently-active chats first (most likely to have a visible gap),
-        // then fill remaining slots with other stale private chats.
+        try {
+            if (typeof sock.resyncAppState === "function") {
+                logger.info("Instance", `Resyncing app state for ${this.sessionId}`);
+                await sock.resyncAppState(
+                    ["critical_block", "critical_unblock_low", "regular_high", "regular_low", "regular"],
+                    false
+                );
+            }
+        } catch (e) {
+            logger.warn("Instance", `resyncAppState failed for ${this.sessionId}`, e);
+        }
+
+        try {
+            if (typeof sock.sendPeerDataOperationMessage === "function") {
+                const requestId = `fullhist-${this.sessionId}-${Date.now()}`;
+                logger.info("Instance", `Requesting FULL_HISTORY_SYNC_ON_DEMAND for ${this.sessionId} (${requestId})`);
+                await sock.sendPeerDataOperationMessage({
+                    peerDataOperationRequestType: 6, // FULL_HISTORY_SYNC_ON_DEMAND
+                    fullHistorySyncOnDemandRequest: {
+                        requestMetadata: { requestId },
+                        historySyncConfig: {
+                            fullSyncDaysLimit: 3,
+                            recentSyncDaysLimit: 3,
+                            supportGroupHistory: true,
+                            onDemandReady: true,
+                            completeOnDemandReady: true
+                        }
+                    }
+                });
+            }
+        } catch (e) {
+            logger.warn("Instance", `FULL_HISTORY_SYNC_ON_DEMAND failed for ${this.sessionId}`, e);
+        }
+
+        if (typeof sock.fetchMessageHistory !== "function") return;
+
         const staleBefore = new Date(Date.now() - 60 * 60 * 1000);
         const recentRows = await prisma.$queryRawUnsafe<Array<{ remoteJid: string; max_ts: Date }>>(`
             SELECT remoteJid, MAX(timestamp) AS max_ts
@@ -399,13 +433,26 @@ export class WhatsAppInstance {
         logger.info("Instance", `Requesting on-demand history for ${staleChats.length} stale chat(s) in ${this.sessionId}`);
         for (const chat of staleChats) {
             try {
-                const tsSec = Math.floor(new Date(chat.timestamp).getTime() / 1000);
+                // Field is oldestMsgTimestampMs — pass milliseconds, not seconds.
+                const tsMs = new Date(chat.timestamp).getTime();
                 await sock.fetchMessageHistory(
                     50,
                     { remoteJid: chat.remoteJid, id: chat.keyId, fromMe: !!chat.fromMe },
-                    tsSec
+                    tsMs
                 );
-                await new Promise((r) => setTimeout(r, 750));
+                // Also try LID alias when known (phone often keys on-demand by LID).
+                const contact = await prisma.contact.findFirst({
+                    where: { sessionId: session.id, jid: chat.remoteJid },
+                    select: { lid: true }
+                });
+                if (contact?.lid) {
+                    await sock.fetchMessageHistory(
+                        50,
+                        { remoteJid: contact.lid, id: chat.keyId, fromMe: !!chat.fromMe },
+                        tsMs
+                    );
+                }
+                await new Promise((r) => setTimeout(r, 500));
             } catch (e) {
                 logger.warn("Instance", `fetchMessageHistory failed for ${chat.remoteJid}`, e);
             }
