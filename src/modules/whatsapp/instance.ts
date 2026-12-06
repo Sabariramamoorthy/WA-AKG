@@ -1,5 +1,4 @@
 import makeWASocket, {
-    Browsers,
     DisconnectReason,
     fetchLatestBaileysVersion,
     fetchLatestWaWebVersion,
