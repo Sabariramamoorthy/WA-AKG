@@ -82,6 +82,31 @@ export class WhatsAppInstance {
         const { state, saveCreds } = await usePrismaAuthState(this.sessionId);
         const version = await resolveWaWebVersion();
 
+        // Baileys skips waiting for RECENT history when accountSyncCounter > 0 (reconnect).
+        // If this session has gone stale (no DB messages for a while), reset the counter so
+        // we re-enter the initial-sync wait and can receive a RECENT push when WhatsApp sends one.
+        try {
+            const latest = await prisma.message.findFirst({
+                where: { sessionId: sessionData.id },
+                orderBy: { timestamp: "desc" },
+                select: { timestamp: true }
+            });
+            const staleMs = Date.now() - (latest?.timestamp?.getTime() ?? 0);
+            const STALE_AFTER_MS = 2 * 60 * 60 * 1000; // 2h
+            if (!latest || staleMs > STALE_AFTER_MS) {
+                const prev = (state.creds as any).accountSyncCounter ?? 0;
+                (state.creds as any).accountSyncCounter = 0;
+                (state.creds as any).processedHistoryMessages = [];
+                logger.warn(
+                    "Instance",
+                    `Session ${this.sessionId} message history stale (${latest ? `${Math.round(staleMs / 60000)}m` : "empty"}); reset accountSyncCounter ${prev}→0 to allow RECENT sync`
+                );
+                await saveCreds();
+            }
+        } catch (e) {
+            logger.warn("Instance", "Failed to evaluate stale history for sync reset", e);
+        }
+
         this.socket = makeWASocket({
             ...(version ? { version } : {}),
             logger: pino({ level: process.env.BAILEYS_LOG_LEVEL || "error" }) as any,
@@ -95,6 +120,8 @@ export class WhatsAppInstance {
             browser: ["Ubuntu", "Chrome", "20.0.04"],
             markOnlineOnConnect: botConfig?.alwaysOnline ?? true,
             syncFullHistory: true,
+            // Default Baileys skips FULL history sync; allow all types so catch-up can land.
+            shouldSyncHistoryMessage: () => true,
             getMessage: async (key) => {
                 if (!key?.id) return undefined;
                 try {
@@ -282,6 +309,11 @@ export class WhatsAppInstance {
                 });
 
                 logger.success("Instance", `Session ${this.sessionId} connected and synced successfully`);
+
+                // On-demand backfill for chats that look behind (best-effort; WA may no-op).
+                this.backfillStaleChats().catch((e) =>
+                    logger.warn("Instance", `Stale chat backfill failed for ${this.sessionId}`, e)
+                );
             }
         } catch (error: any) {
             if (error.code === 'P2025') {
@@ -317,6 +349,64 @@ export class WhatsAppInstance {
         } catch (error) {
             logger.error("Instance", "Pairing code error:", error);
             throw error;
+        }
+    }
+
+    /**
+     * Ask WhatsApp for on-demand history on a few stale private chats.
+     * fetchMessageHistory pulls messages older than the given key; when the
+     * linked device is behind, this can still nudge the phone to ship chunks
+     * that land via messaging-history.set / messages.upsert.
+     */
+    private async backfillStaleChats() {
+        const sock = this.socket as WASocket | null;
+        if (!sock?.fetchMessageHistory) return;
+
+        const session = await prisma.session.findUnique({
+            where: { sessionId: this.sessionId },
+            select: { id: true }
+        });
+        if (!session) return;
+
+        const staleBefore = new Date(Date.now() - 60 * 60 * 1000);
+        const recentRows = await prisma.$queryRawUnsafe<Array<{ remoteJid: string; max_ts: Date }>>(`
+            SELECT remoteJid, MAX(timestamp) AS max_ts
+            FROM Message
+            WHERE sessionId = ?
+              AND remoteJid LIKE '%@s.whatsapp.net'
+            GROUP BY remoteJid
+            HAVING MAX(timestamp) < ?
+            ORDER BY max_ts DESC
+            LIMIT 15
+        `, session.id, staleBefore);
+
+        const staleChats: Array<{ remoteJid: string; keyId: string; timestamp: Date; fromMe: boolean }> = [];
+        for (const row of recentRows) {
+            const msg = await prisma.message.findFirst({
+                where: { sessionId: session.id, remoteJid: row.remoteJid, timestamp: row.max_ts },
+                select: { remoteJid: true, keyId: true, timestamp: true, fromMe: true }
+            });
+            if (msg) staleChats.push(msg);
+        }
+
+        if (!staleChats.length) {
+            logger.info("Instance", `No stale private chats to backfill for ${this.sessionId}`);
+            return;
+        }
+
+        logger.info("Instance", `Requesting on-demand history for ${staleChats.length} stale chat(s) in ${this.sessionId}`);
+        for (const chat of staleChats) {
+            try {
+                const tsSec = Math.floor(new Date(chat.timestamp).getTime() / 1000);
+                await sock.fetchMessageHistory(
+                    50,
+                    { remoteJid: chat.remoteJid, id: chat.keyId, fromMe: !!chat.fromMe },
+                    tsSec
+                );
+                await new Promise((r) => setTimeout(r, 750));
+            } catch (e) {
+                logger.warn("Instance", `fetchMessageHistory failed for ${chat.remoteJid}`, e);
+            }
         }
     }
 

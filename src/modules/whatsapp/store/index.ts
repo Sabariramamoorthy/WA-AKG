@@ -32,8 +32,9 @@ export const bindSessionStore = (sock: WASocket, sessionId: string, io: Server |
     // Handle Messages
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
         // Process all message types: notify, append, and history sync
-        if (type !== 'notify' && type !== 'append') {
-            // For history sync, we still want to save messages
+        if (type === 'notify' || type === 'append') {
+            logger.info("Store", `messages.upsert ${type}: ${messages.length} msg(s) for ${sessionId}`);
+        } else {
             logger.debug("Store", `Received ${messages.length} messages of type: ${type}`);
         }
 

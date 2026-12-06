@@ -264,9 +264,16 @@ export function ChatWindow({ sessionId, jid, name, onBack }: ChatWindowProps) {
         if (socket.connected) joinSession(sessionId);
         socket.on("connect", onConnect);
         const normalizedJid = jid.endsWith("@c.us") ? jid.replace("@c.us", "@s.whatsapp.net") : jid;
+        const phoneDigits = normalizedJid.replace(/@.*$/, "").replace(/\D/g, "");
         const handler = (newMessages: Message[]) => {
             setMessages(prev => {
-                const relevant = newMessages.filter(m => m.remoteJid === normalizedJid || prev.some(p => p.remoteJid === m.remoteJid));
+                const relevant = newMessages.filter(m => {
+                    const rj = m.remoteJid || "";
+                    if (rj === normalizedJid) return true;
+                    if (phoneDigits && rj.replace(/\D/g, "").includes(phoneDigits)) return true;
+                    if (prev.some(p => p.remoteJid === rj || p.keyId === m.keyId)) return true;
+                    return false;
+                });
                 if (relevant.length === 0) return prev;
                 const combined = [...prev, ...relevant];
                 const unique = Array.from(new Map(combined.map(m => [m.keyId, m])).values());
