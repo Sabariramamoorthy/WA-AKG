@@ -9,6 +9,8 @@ RUN npm ci --legacy-peer-deps && npm cache clean --force
 
 # Source & build
 COPY . .
+# Give the Next typecheck/build worker enough heap — low-memory builders SIGSEGV here
+ENV NODE_OPTIONS="--max-old-space-size=4096"
 RUN npx prisma generate && npm run build
 
 # Strip devDeps from node_modules after build
