@@ -1,4 +1,5 @@
 import makeWASocket, {
+    Browsers,
     DisconnectReason,
     fetchLatestBaileysVersion,
     fetchLatestWaWebVersion,
@@ -90,9 +91,23 @@ export class WhatsAppInstance {
                 creds: state.creds,
                 keys: makeCacheableSignalKeyStore(state.keys, pino({ level: process.env.BAILEYS_LOG_LEVEL || "error" }) as any),
             },
-            browser: ["Ubuntu", "Chrome", "20.0.04"],
+            // Desktop profile unlocks full chat history; Chrome/Ubuntu is treated as a limited companion
+            browser: Browsers.macOS("Desktop"),
             markOnlineOnConnect: botConfig?.alwaysOnline ?? true,
             syncFullHistory: true,
+            getMessage: async (key) => {
+                if (!key?.id) return undefined;
+                try {
+                    const saved = await prisma.message.findFirst({
+                        where: { sessionId: sessionData.id, keyId: key.id },
+                        select: { content: true, type: true }
+                    });
+                    if (!saved?.content) return undefined;
+                    return { conversation: saved.content };
+                } catch {
+                    return undefined;
+                }
+            },
         });
 
         // Attach Lekzo Baileys compatible helper methods

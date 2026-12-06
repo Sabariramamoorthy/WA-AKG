@@ -33,12 +33,12 @@ export class ChatService {
         search?: string,
         filter?: ChatListFilter
     ) {
-        // 1. Get latest message per remoteJid with cursor pagination
-        // Uses m1.timestamp < before (when provided) to load older chats
-        // Build params: [dbSessionId, dbSessionId, (before?), limit]
+        // Over-fetch so LID + phone duplicates can be merged into one row per person
+        // without short-paging the chat list.
+        const fetchLimit = Math.min(Math.max(limit * 4, limit), 400);
         const qParams: any[] = [dbSessionId, dbSessionId];
         if (before) qParams.push(new Date(before));
-        qParams.push(limit);
+        qParams.push(fetchLimit);
 
         const rawLastMessages = await prisma.$queryRawUnsafe<Array<{
             remoteJid: string;
@@ -61,15 +61,20 @@ export class ChatService {
             LIMIT ?
         `, ...qParams);
 
-        // Fast return if no messages
         if (rawLastMessages.length === 0) return [];
 
-        // 2. Batch fetch contacts & groups ONLY for JIDs that have messages
         const jids = rawLastMessages.map(m => m.remoteJid);
         const [contacts, groups] = await Promise.all([
             prisma.contact.findMany({
-                where: { sessionId: dbSessionId, jid: { in: jids } },
-                select: { jid: true, name: true, notify: true, profilePic: true }
+                where: {
+                    sessionId: dbSessionId,
+                    OR: [
+                        { jid: { in: jids } },
+                        { lid: { in: jids } },
+                        { remoteJidAlt: { in: jids } }
+                    ]
+                },
+                select: { jid: true, lid: true, remoteJidAlt: true, name: true, notify: true, profilePic: true }
             }),
             prisma.group.findMany({
                 where: { sessionId: dbSessionId, jid: { in: jids } },
@@ -77,45 +82,71 @@ export class ChatService {
             })
         ]);
 
-        // Build lookup map
+        // Map any known LID / alt JID back to the canonical phone JID
+        const canonicalByAlias = new Map<string, string>();
         const infoMap = new Map<string, { name: string | null; notify: string | null; profilePic: string | null }>();
-        contacts.forEach(c => infoMap.set(c.jid, { name: c.name, notify: c.notify, profilePic: c.profilePic }));
-        groups.forEach(g => infoMap.set(g.jid, { name: g.subject, notify: g.subject, profilePic: null }));
+        for (const c of contacts) {
+            const phoneJid = [c.jid, c.remoteJidAlt].find(j => j && j.endsWith("@s.whatsapp.net")) || c.jid;
+            if (!phoneJid) continue;
+            canonicalByAlias.set(c.jid, phoneJid);
+            if (c.lid) canonicalByAlias.set(c.lid, phoneJid);
+            if (c.remoteJidAlt) canonicalByAlias.set(c.remoteJidAlt, phoneJid);
+            const existing = infoMap.get(phoneJid);
+            infoMap.set(phoneJid, {
+                name: c.name || existing?.name || null,
+                notify: c.notify || existing?.notify || null,
+                profilePic: c.profilePic || existing?.profilePic || null
+            });
+        }
+        groups.forEach(g => {
+            infoMap.set(g.jid, { name: g.subject, notify: g.subject, profilePic: null });
+        });
 
-        // 3. Build result array (already sorted by SQL DESC)
-        const result: any[] = [];
-        const seenJids = new Set<string>();
+        const merged = new Map<string, {
+            jid: string;
+            name: string | null;
+            notify: string | null;
+            profilePic: string | null;
+            lastMessage: { content: string | null; timestamp: string; type: string };
+        }>();
+
         for (const msg of rawLastMessages) {
-            if (seenJids.has(msg.remoteJid)) continue;
-            seenJids.add(msg.remoteJid);
-
-            const info = infoMap.get(msg.remoteJid);
-            result.push({
-                jid: msg.remoteJid,
+            const canonicalJid = canonicalByAlias.get(msg.remoteJid) || msg.remoteJid;
+            const ts = msg.timestamp instanceof Date
+                ? msg.timestamp.toISOString()
+                : String(msg.timestamp);
+            const existing = merged.get(canonicalJid);
+            if (existing && new Date(existing.lastMessage.timestamp) >= new Date(ts)) {
+                continue;
+            }
+            const info = infoMap.get(canonicalJid);
+            merged.set(canonicalJid, {
+                jid: canonicalJid,
                 name: info?.name || null,
                 notify: info?.notify || null,
                 profilePic: info?.profilePic || null,
                 lastMessage: {
                     content: msg.content,
-                    timestamp: msg.timestamp instanceof Date
-                        ? msg.timestamp.toISOString()
-                        : String(msg.timestamp),
+                    timestamp: ts,
                     type: msg.type
                 }
             });
         }
 
-        // 4. Apply in-memory search filter if needed
+        let result = Array.from(merged.values()).sort((a, b) =>
+            new Date(b.lastMessage.timestamp).getTime() - new Date(a.lastMessage.timestamp).getTime()
+        );
+
         if (search && search.trim()) {
             const q = search.toLowerCase();
-            return result.filter(c =>
+            result = result.filter(c =>
                 (c.name || '').toLowerCase().includes(q) ||
                 (c.notify || '').toLowerCase().includes(q) ||
                 c.jid.toLowerCase().includes(q)
             );
         }
 
-        return result;
+        return result.slice(0, limit);
     }
 
     /**

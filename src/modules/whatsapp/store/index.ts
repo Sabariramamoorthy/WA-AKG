@@ -581,6 +581,11 @@ async function processAndSaveMessage(
                 if (pushName) contactData.name = pushName;
             }
 
+            // Keep LID ↔ phone linkage so chat list/history can merge split threads
+            const lidValue = isLidJid(remoteJid)
+                ? remoteJid
+                : (isLidJid(remoteJidAlt) ? remoteJidAlt : undefined);
+
             const contact = await prisma.contact.upsert({
                 where: { sessionId_jid: { sessionId: dbSessionId, jid: contactJid } },
                 create: {
@@ -588,14 +593,18 @@ async function processAndSaveMessage(
                     jid: contactJid,
                     notify: !fromMe ? pushName : undefined,
                     name: !fromMe ? pushName : undefined,
+                    lid: lidValue,
                     // @ts-ignore
-                    remoteJidAlt: remoteJidAlt || undefined
+                    remoteJidAlt: (!isLidJid(remoteJidAlt) ? remoteJidAlt : contactJid) || undefined
                 },
-                update: !fromMe ? {
-                    notify: pushName,
-                    // @ts-ignore
-                    remoteJidAlt: remoteJidAlt || undefined
-                } : {}
+                update: {
+                    ...(lidValue ? { lid: lidValue } : {}),
+                    ...(!fromMe ? {
+                        notify: pushName,
+                        // @ts-ignore
+                        remoteJidAlt: (!isLidJid(remoteJidAlt) ? remoteJidAlt : undefined) || undefined
+                    } : {})
+                }
             });
 
             // Welcome Message Logic
