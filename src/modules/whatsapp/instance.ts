@@ -368,6 +368,8 @@ export class WhatsAppInstance {
         });
         if (!session) return;
 
+        // Prefer recently-active chats first (most likely to have a visible gap),
+        // then fill remaining slots with other stale private chats.
         const staleBefore = new Date(Date.now() - 60 * 60 * 1000);
         const recentRows = await prisma.$queryRawUnsafe<Array<{ remoteJid: string; max_ts: Date }>>(`
             SELECT remoteJid, MAX(timestamp) AS max_ts
@@ -377,7 +379,7 @@ export class WhatsAppInstance {
             GROUP BY remoteJid
             HAVING MAX(timestamp) < ?
             ORDER BY max_ts DESC
-            LIMIT 15
+            LIMIT 25
         `, session.id, staleBefore);
 
         const staleChats: Array<{ remoteJid: string; keyId: string; timestamp: Date; fromMe: boolean }> = [];
