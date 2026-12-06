@@ -50,7 +50,9 @@ interface ChatWindowProps {
     onBack?: () => void;
 }
 
-const PAGE_LIMIT = 50;
+const PAGE_LIMIT = 200;
+/** How many older pages to prefetch on open so history isn't stuck on the latest night */
+const INITIAL_HISTORY_PAGES = 5;
 
 // ─── Lazy media (unchanged) ────────
 function LazyMedia({ src, alt }: { src: string; alt: string }) {
@@ -208,13 +210,41 @@ export function ChatWindow({ sessionId, jid, name, onBack }: ChatWindowProps) {
             const data: any = await getChatMessages(sessionId, jid, PAGE_LIMIT, before);
             if (!before) { setMessages(data.messages || []); setAutoScroll(true); }
             else if (data.messages?.length > 0) setMessages(prev => [...(data.messages || []), ...prev]);
-            setHasMore(data.hasMore);
+            setHasMore(!!data.hasMore);
             if (data.messages?.length > 0) setOldestTimestamp(data.messages[0].timestamp);
-        } catch (e) { console.error("Failed to load messages", e); }
-        finally { setLoading(false); setLoadingMore(false); }
+            return data as { messages?: Message[]; hasMore?: boolean };
+        } catch (e) {
+            console.error("Failed to load messages", e);
+            return { messages: [], hasMore: false };
+        } finally {
+            setLoading(false);
+            setLoadingMore(false);
+        }
     }, [sessionId, jid]);
 
-    useEffect(() => { setMessages([]); setOldestTimestamp(null); setHasMore(false); fetchMessages(); }, [fetchMessages]);
+    useEffect(() => {
+        let cancelled = false;
+        setMessages([]);
+        setOldestTimestamp(null);
+        setHasMore(false);
+
+        (async () => {
+            const first = await fetchMessages();
+            if (cancelled || !first) return;
+
+            // Prefetch older pages so opening a chat shows more than the latest evening
+            let cursor = first.messages?.length ? first.messages[0].timestamp : null;
+            let more = !!first.hasMore;
+            for (let i = 0; i < INITIAL_HISTORY_PAGES && more && cursor && !cancelled; i++) {
+                const page = await fetchMessages(cursor);
+                if (cancelled || !page?.messages?.length) break;
+                cursor = page.messages[0].timestamp;
+                more = !!page.hasMore;
+            }
+        })();
+
+        return () => { cancelled = true; };
+    }, [fetchMessages]);
 
     // Auto focus input when chat changes and finished loading
     useEffect(() => {
@@ -255,13 +285,32 @@ export function ChatWindow({ sessionId, jid, name, onBack }: ChatWindowProps) {
         const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
         setAutoScroll(atBottom);
         if (atBottom) setNewMsgBadge(false);
-        if (el.scrollTop < 100 && hasMore && !loadingMore && oldestTimestamp) {
+        // Load older history near the top, or immediately if content doesn't fill the viewport
+        const nearTop = el.scrollTop < 120;
+        const shortContent = el.scrollHeight <= el.clientHeight + 40;
+        if ((nearTop || shortContent) && hasMore && !loadingMore && oldestTimestamp) {
             const prevHeight = el.scrollHeight;
+            const prevTop = el.scrollTop;
             fetchMessages(oldestTimestamp).then(() => {
-                requestAnimationFrame(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight - prevHeight; });
+                requestAnimationFrame(() => {
+                    const node = scrollRef.current;
+                    if (!node) return;
+                    if (shortContent) node.scrollTop = Math.max(node.scrollHeight - node.clientHeight, 0);
+                    else node.scrollTop = node.scrollHeight - prevHeight + prevTop;
+                });
             });
         }
     }, [hasMore, loadingMore, oldestTimestamp, fetchMessages]);
+
+    // Keep pulling older pages when the thread is shorter than the viewport
+    useEffect(() => {
+        if (loading || loadingMore || !hasMore || !oldestTimestamp) return;
+        const el = scrollRef.current;
+        if (!el) return;
+        if (el.scrollHeight <= el.clientHeight + 40) {
+            handleScroll();
+        }
+    }, [messages, loading, loadingMore, hasMore, oldestTimestamp, handleScroll]);
 
     const handleSend = async () => {
         if (!input.trim()) return;
