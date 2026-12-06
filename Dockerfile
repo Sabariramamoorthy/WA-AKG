@@ -9,8 +9,10 @@ RUN npm ci --legacy-peer-deps && npm cache clean --force
 
 # Source & build
 COPY . .
-# Openship BuildKit workers have been SIGSEGV'ing during Turbopack's post-compile
-# TypeScript pass (even after a successful compile). Webpack + more heap is stable.
+# Give the Next typecheck/build worker enough heap — low-memory builders SIGSEGV here.
+# Prefer default Turbopack build: next build --webpack hits FlightClientEntryPlugin
+# crashes on Next 16.1.1 in this image. typescript.ignoreBuildErrors skips the
+# Turbopack typecheck worker that was SIGSEGV'ing on Openship.
 ENV NODE_OPTIONS="--max-old-space-size=4096"
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npx prisma generate && npm run build
