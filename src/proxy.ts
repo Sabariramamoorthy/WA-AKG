@@ -28,6 +28,11 @@ export async function proxy(request: NextRequest) {
 
     // API routes: Check for valid API key or session
     if (pathname.startsWith("/api/")) {
+        // Health must stay public — Docker/Openship healthchecks have no session
+        if (pathname === "/api/health" || pathname.startsWith("/api/health/")) {
+            return NextResponse.next();
+        }
+
         // Skip auth endpoints
         if (pathname.startsWith("/api/auth")) {
             return NextResponse.next();
