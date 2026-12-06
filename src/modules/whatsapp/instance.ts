@@ -90,8 +90,9 @@ export class WhatsAppInstance {
                 creds: state.creds,
                 keys: makeCacheableSignalKeyStore(state.keys, pino({ level: process.env.BAILEYS_LOG_LEVEL || "error" }) as any),
             },
-            // Desktop profile unlocks full chat history; Chrome/Ubuntu is treated as a limited companion
-            browser: Browsers.macOS("Desktop"),
+            // Keep the same browser identity the sessions were paired with.
+            // Changing this on an already-linked device causes immediate 405/disconnect loops.
+            browser: ["Ubuntu", "Chrome", "20.0.04"],
             markOnlineOnConnect: botConfig?.alwaysOnline ?? true,
             syncFullHistory: true,
             getMessage: async (key) => {
