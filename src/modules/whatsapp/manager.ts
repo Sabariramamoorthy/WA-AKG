@@ -8,6 +8,9 @@ export class WhatsAppManager {
     private static instance: WhatsAppManager;
     private sessions: Map<string, WhatsAppInstance> = new Map();
     public io: Server | null = null;
+    private healthTimer: ReturnType<typeof setInterval> | null = null;
+    /** sessionId → last watchdog restart attempt (ms) */
+    private lastStaleRestartAt = new Map<string, number>();
 
     private constructor() {
         initScheduler();
@@ -22,6 +25,84 @@ export class WhatsAppManager {
 
     setup(io: Server) {
         this.io = io;
+        this.startIngestHealthWatchdog();
+    }
+
+    /**
+     * Keep linked sessions alive and surface zombie "CONNECTED but not ingesting"
+     * states. WhatsApp will not always backfill missed days — but we can stop
+     * auto-stopping after brief flaps, and nudge a restart when ingest freezes.
+     */
+    private startIngestHealthWatchdog() {
+        if (this.healthTimer) return;
+        const INTERVAL_MS = 5 * 60 * 1000;
+        const STALE_INGEST_MS = 6 * 60 * 60 * 1000;
+        const RESTART_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+
+        this.healthTimer = setInterval(() => {
+            this.checkIngestHealth(STALE_INGEST_MS, RESTART_COOLDOWN_MS).catch((e) =>
+                logger.warn("Manager", "Ingest health check failed", e)
+            );
+        }, INTERVAL_MS);
+
+        // First pass shortly after boot
+        setTimeout(() => {
+            this.checkIngestHealth(STALE_INGEST_MS, RESTART_COOLDOWN_MS).catch(() => {});
+        }, 90_000);
+    }
+
+    private async checkIngestHealth(staleIngestMs: number, restartCooldownMs: number) {
+        const rows = await prisma.session.findMany({
+            where: { status: { in: ["CONNECTED", "DISCONNECTED"] } },
+            select: { id: true, sessionId: true, status: true, userId: true }
+        });
+
+        for (const row of rows) {
+            const live = this.sessions.get(row.sessionId);
+
+            // Unexpectedly missing from memory while DB says it should be up → start it
+            if (!live && row.status === "DISCONNECTED") {
+                const authCount = await prisma.authState.count({ where: { sessionId: row.sessionId } });
+                if (authCount === 0) continue;
+                logger.warn("Manager", `Session ${row.sessionId} is DISCONNECTED and not in memory — auto-starting`);
+                try {
+                    await this.startSession(row.sessionId);
+                } catch (e) {
+                    logger.error("Manager", `Auto-start failed for ${row.sessionId}`, e);
+                }
+                continue;
+            }
+
+            if (!live || live.status !== "CONNECTED") continue;
+
+            const latest = await prisma.message.findFirst({
+                where: { sessionId: row.id },
+                orderBy: { timestamp: "desc" },
+                select: { timestamp: true }
+            });
+            const ageMs = Date.now() - (latest?.timestamp?.getTime() ?? 0);
+            if (!latest || ageMs < staleIngestMs) continue;
+
+            const lastTry = this.lastStaleRestartAt.get(row.sessionId) ?? 0;
+            if (Date.now() - lastTry < restartCooldownMs) {
+                logger.warn(
+                    "Manager",
+                    `Session ${row.sessionId} ingest stale (${Math.round(ageMs / 3600000)}h) — cooldown active`
+                );
+                continue;
+            }
+
+            this.lastStaleRestartAt.set(row.sessionId, Date.now());
+            logger.warn(
+                "Manager",
+                `Session ${row.sessionId} CONNECTED but ingest stale (${Math.round(ageMs / 3600000)}h) — restarting to recover`
+            );
+            try {
+                await this.restartSession(row.sessionId);
+            } catch (e) {
+                logger.error("Manager", `Stale-ingest restart failed for ${row.sessionId}`, e);
+            }
+        }
     }
 
     async loadSessions() {
