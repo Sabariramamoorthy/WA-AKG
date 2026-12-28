@@ -109,7 +109,8 @@ export class WhatsAppManager {
         if (!this.io) throw new Error("Socket.IO not initialized in WhatsAppManager");
         const sessions = await prisma.session.findMany({
             where: {
-                status: { not: "LOGGED_OUT" }
+                // STOPPED means a user turned the session off; keep it off across restarts
+                status: { notIn: ["LOGGED_OUT", "STOPPED"] }
             },
             select: { sessionId: true, userId: true, status: true }
         });
@@ -133,7 +134,12 @@ export class WhatsAppManager {
             const instance = new WhatsAppInstance(session.sessionId, session.userId, this.io);
             instance.onRemovedFromManager = () => this.removeInstance(session.sessionId);
             this.sessions.set(session.sessionId, instance);
-            await instance.init();
+            try {
+                await instance.init();
+            } catch (e) {
+                // The instance retries by itself; keep loading the others
+                logger.error("Manager", `Session ${session.sessionId} failed to start`, e);
+            }
             started++;
         }
         logger.success("Manager", `Loaded ${started} sessions (${sessions.length - started} idle skipped).`);
@@ -229,6 +235,12 @@ export class WhatsAppManager {
             // Reset stopped flag for retry
             instance.isStopped = false;
         }
+
+        // The session should be running from here on, also after a server restart
+        await prisma.session.updateMany({
+            where: { sessionId, status: "STOPPED" },
+            data: { status: "DISCONNECTED" }
+        });
 
         await instance.init();
     }

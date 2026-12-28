@@ -7,6 +7,7 @@ import { resolveToPhoneJid, isLidJid, normalizeJid } from "@/lib/jid-utils";
 
 import { Server } from "socket.io";
 import { logger } from "@/lib/logger";
+import { statusesBefore, toMessageStatus } from "../message-status";
 
 export const bindSessionStore = (sock: WASocket, sessionId: string, io: Server | null) => {
     // Set start time for uptime command
@@ -176,19 +177,12 @@ export const bindSessionStore = (sock: WASocket, sessionId: string, io: Server |
                 const keyId = update.key?.id;
                 if (!keyId) continue;
 
-                const statusMap: Record<number, string> = {
-                    0: 'PENDING',
-                    1: 'SENT',
-                    2: 'DELIVERED',
-                    3: 'READ',
-                    4: 'READ', // Played
-                };
-
-                const status = statusMap[update.update?.status || 0] || 'PENDING';
+                const status = toMessageStatus(update.update?.status);
+                if (!status) continue; // Not a status change
 
                 await prisma.message.updateMany({
-                    where: { sessionId: dbSessionId, keyId },
-                    data: { status: status as any }
+                    where: { sessionId: dbSessionId, keyId, status: { in: statusesBefore(status) } },
+                    data: { status }
                 });
 
                 // Dispatch webhook for message status update
@@ -403,7 +397,7 @@ async function processAndSaveMessage(
 
     if (existingMessage) {
         // Message exists! Update status if changed, but DO NOT re-trigger webhooks/bot
-        if (fromMe && existingMessage.status !== 'SENT') {
+        if (fromMe && existingMessage.status === 'PENDING') {
             await prisma.message.update({
                 where: { id: existingMessage.id },
                 data: { status: 'SENT' }

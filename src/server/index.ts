@@ -92,10 +92,7 @@ app.prepare().then(async () => {
 
   // Initialize WhatsApp Manager
   waManager.setup(io);
-  waManager.loadSessions();
-
-  // Start Scheduler
-  import("../modules/whatsapp/scheduler").then(m => m.startScheduler());
+  waManager.loadSessions().catch((err) => logger.error("Server", "Failed to load WhatsApp sessions", err));
 
   // Cloudflare 520 Fix: increase keep-alive timeout so Node doesn't kill idle connections that Cloudflare expects to reuse
   // See: https://github.com/vercel/next.js/issues/48962

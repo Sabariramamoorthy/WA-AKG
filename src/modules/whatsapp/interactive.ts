@@ -429,7 +429,7 @@ export async function buildInteractiveMessage(
 
     if (thumbnail) {
         headerMedia = await prepareWAMessageMedia(
-            { image: { url: thumbnail } },
+            { image: typeof thumbnail === "string" ? { url: thumbnail } : thumbnail },
             { upload: uploadFn }
         );
     } else if (image) {
@@ -736,7 +736,7 @@ export async function sendProductMessage(
     const uploadFn = (sock as any).waUploadToServer;
 
     if (thumbnail) {
-        const thumbData = Buffer.isBuffer(thumbnail) ? thumbnail : { url: thumbnail };
+        const thumbData = typeof thumbnail === "string" ? { url: thumbnail } : thumbnail;
         const media = await prepareWAMessageMedia({ image: thumbData }, { upload: uploadFn });
         productImage = media?.imageMessage;
     }

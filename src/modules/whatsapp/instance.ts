@@ -17,6 +17,7 @@ import { bindAutoReply } from "./store/autoreply";
 import { bindPpGuard } from "./store/ppguard";
 import { antispam } from "./antispam";
 import { logger } from "@/lib/logger";
+import { resolveOutgoingMedia } from "@/lib/outgoing-media";
 import { isInteractiveContent, handleInteractiveMessageDispatch } from "./interactive";
 
 /** Soft cap for logging / backoff only — we no longer permanent-stop after N flaps. */
@@ -77,8 +78,17 @@ export class WhatsAppInstance {
             return;
         }
         this.initInFlight = true;
+        this.clearReconnectTimer(); // This attempt replaces a scheduled one
         try {
             await this.initSocket();
+        } catch (error) {
+            // Without this, one failed attempt (e.g. the database is briefly down) would leave the session offline.
+            if (!this.isStopped) {
+                this.status = "DISCONNECTED";
+                this.reconnectCount++;
+                this.scheduleReconnect();
+            }
+            throw error;
         } finally {
             this.initInFlight = false;
         }
@@ -103,7 +113,8 @@ export class WhatsAppInstance {
         );
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
-            if (!this.isStopped) this.init();
+            if (this.isStopped) return;
+            this.init().catch((e) => logger.error("Instance", `Reconnect failed for ${this.sessionId}`, e));
         }, delay);
     }
 
@@ -154,6 +165,9 @@ export class WhatsAppInstance {
             logger.warn("Instance", "Failed to evaluate stale history for sync reset", e);
         }
 
+        // Stopped while the steps above were running: opening a socket now would leave it orphaned.
+        if (this.isStopped) return;
+
         this.socket = makeWASocket({
             ...(version ? { version } : {}),
             logger: pino({ level: process.env.BAILEYS_LOG_LEVEL || "error" }) as any,
@@ -200,7 +214,8 @@ export class WhatsAppInstance {
         const originalSendMessage = this.socket.sendMessage.bind(this.socket);
         const sessionId = this.sessionId;
         const sock = this.socket;
-        this.socket.sendMessage = async function (jid: string, content: any, options?: any) {
+        this.socket.sendMessage = async function (jid: string, rawContent: any, options?: any) {
+            const content = await resolveOutgoingMedia(rawContent);
             await antispam.enqueue(sessionId, jid, content);
             if (isInteractiveContent(content)) {
                 const interactiveMsg = await handleInteractiveMessageDispatch(sock, jid, content, options);

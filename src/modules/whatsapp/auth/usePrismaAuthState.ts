@@ -5,6 +5,11 @@ import { encryptData, decryptData } from "@/lib/crypto";
 
 export const usePrismaAuthState = async (sessionId: string): Promise<{ state: AuthenticationState, saveCreds: () => Promise<void> }> => {
     
+    const parseValue = (value: unknown) => {
+        const raw = typeof value === "string" ? value : JSON.stringify(value);
+        return JSON.parse(decryptData(raw), BufferJSON.reviver);
+    };
+
     // Helper to read JSON with Buffer handling & transparent decryption
     const readData = async (type: string, id: string) => {
         try {
@@ -13,9 +18,7 @@ export const usePrismaAuthState = async (sessionId: string): Promise<{ state: Au
                 where: { sessionId_key: { sessionId, key } }
             });
             if (data && data.value) {
-                const rawStr = typeof data.value === "string" ? data.value : JSON.stringify(data.value);
-                const decryptedStr = decryptData(rawStr);
-                return JSON.parse(decryptedStr, BufferJSON.reviver);
+                return parseValue(data.value);
             }
             return null;
         } catch (error) {
@@ -53,7 +56,24 @@ export const usePrismaAuthState = async (sessionId: string): Promise<{ state: Au
     }
 
 
-    const creds: AuthenticationCreds = (await readData('creds', 'me')) || initAuthCreds();
+    // Never fall back to new credentials when the stored ones exist but cannot be read (database error,
+    // changed ENCRYPTION_KEY or AUTH_SECRET): saving the new ones would unlink the device for good.
+    const loadCreds = async (): Promise<AuthenticationCreds | null> => {
+        const row = await prisma.authState.findUnique({
+            where: { sessionId_key: { sessionId, key: "creds-me" } }
+        });
+        if (!row?.value) return null;
+        try {
+            return parseValue(row.value);
+        } catch (error) {
+            throw new Error(
+                `Stored login for session ${sessionId} cannot be decrypted. Restore the previous ENCRYPTION_KEY or AUTH_SECRET, or log the session out and link it again.`,
+                { cause: error }
+            );
+        }
+    };
+
+    const creds: AuthenticationCreds = (await loadCreds()) ?? initAuthCreds();
 
     return {
         state: {

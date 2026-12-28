@@ -3,6 +3,16 @@
 ### Added
 - **MCP server**: `POST /api/mcp/[sessionId]` lets Claude Code and other MCP clients read and send WhatsApp messages for one session, authenticated with an API key. Add `?readonly=true` to leave out the sending tools. See `docs/MCP.md`.
 
+### Security
+- Media URLs in every outgoing message are now downloaded with SSRF protection. Scheduled messages and replies could previously send files from the server's disk.
+
+### Fixed
+- A session keeps retrying when a reconnect attempt itself fails, for example while the database is down.
+- Stored logins that cannot be decrypted are no longer overwritten, so restoring the old `AUTH_SECRET` or `ENCRYPTION_KEY` recovers them.
+- Sessions stopped by a user stay stopped after a server restart.
+- Message statuses were one step ahead (delivered was saved as read) and could move backwards.
+- Scheduled messages are no longer sent twice when a batch takes over a minute, and recurring ones use the system timezone.
+
 ## [v1.7.0] - 2026-10-19
 
 WA-AKG v1.7.0 is a major milestone release delivering a Pure Baileys v7 WhatsApp engine, native flow interactive messages, full multi-language (i18n) support across the entire platform, granular role-based access control (RBAC), and critical security remediations.

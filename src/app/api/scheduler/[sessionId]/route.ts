@@ -90,6 +90,14 @@ export async function POST(
             return NextResponse.json({ status: false, message: "Session not found", error: "Session not found" }, { status: 404 });
         }
 
+        if (mediaUrl) {
+            const { validateSafeUrl } = await import("@/lib/security");
+            const urlValidation = await validateSafeUrl(mediaUrl, { allowHttp: true });
+            if (!urlValidation.valid) {
+                return NextResponse.json({ status: false, message: `Invalid media URL: ${urlValidation.error}`, error: urlValidation.error }, { status: 400 });
+            }
+        }
+
         // Fetch system timezone
         // @ts-ignore
         const systemConfig = await prisma.systemConfig.findUnique({ where: { id: "default" } });

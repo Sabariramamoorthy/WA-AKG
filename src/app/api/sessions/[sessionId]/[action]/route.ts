@@ -55,11 +55,15 @@ export async function POST(
                 if (instance?.socket) {
                     await instance.socket.logout();
                 } else {
-                    // Fallback DB update if instance not running
-                    await prisma.session.update({
-                        where: { sessionId },
-                        data: { status: "LOGGED_OUT", qr: null }
-                    });
+                    // No socket: stop any reconnect attempts and drop the stored login, so the next start shows a new QR
+                    await waManager.stopSession(sessionId);
+                    await prisma.$transaction([
+                        prisma.session.update({
+                            where: { sessionId },
+                            data: { status: "LOGGED_OUT", qr: null }
+                        }),
+                        prisma.authState.deleteMany({ where: { sessionId } })
+                    ]);
                 }
                 break;
         }
