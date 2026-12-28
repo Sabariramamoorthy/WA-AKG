@@ -1,3 +1,8 @@
+## [Unreleased]
+
+### Added
+- **MCP server**: `POST /api/mcp/[sessionId]` lets Claude Code and other MCP clients read and send WhatsApp messages for one session, authenticated with an API key. Add `?readonly=true` to leave out the sending tools. See `docs/MCP.md`.
+
 ## [v1.7.0] - 2026-10-19
 
 WA-AKG v1.7.0 is a major milestone release delivering a Pure Baileys v7 WhatsApp engine, native flow interactive messages, full multi-language (i18n) support across the entire platform, granular role-based access control (RBAC), and critical security remediations.

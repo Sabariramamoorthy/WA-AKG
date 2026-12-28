@@ -9,6 +9,7 @@ Welcome to the internal documentation portal for **WA-AKG**. Use the links below
 | Document | Purpose |
 | :--- | :--- |
 | **[API Documentation](./API_DOCUMENTATION.md)** | Full REST API reference for all **86 endpoints**. |
+| **[MCP for Claude Code](./MCP.md)** | Connect Claude Code to a WhatsApp session. |
 | **[User Guide](./USER_GUIDE.md)** | Step-by-step instructions for dashboard features. |
 | **[Project Architecture](./PROJECT_DOCUMENTATION.md)** | Detailed system logic, diagrams, and database schema. |
 | **[Environment Config](./ENVIRONMENT_VARIABLES.md)** | Secure configuration and server setup. |

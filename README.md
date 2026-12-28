@@ -30,6 +30,7 @@ WA-AKG comes with extensive documentation designed for both developers and users
 - **[Master Project Documentation](docs/PROJECT_DOCUMENTATION.md)**: Architecture, database, and logic flow.
 - **[API Documentation](docs/API_DOCUMENTATION.md)**: Comprehensive OpenAPI / Swagger guide for all **109+ endpoints**.
 - **[API Quick Reference](docs/API-QUICK-REFERENCE.md)**: Instantly jumpstart your integration with ready-to-use cURL/JavaScript snippets.
+- **[MCP for Claude Code](docs/MCP.md)**: Let Claude Code read and send WhatsApp messages through a session.
 - **[Environment Variables](docs/ENVIRONMENT_VARIABLES.md)**: Configuration and security guide.
 - **[Internationalization (i18n)](docs/I18N.md)**: How UI languages work and how to add or translate one.
 
