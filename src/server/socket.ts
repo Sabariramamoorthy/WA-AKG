@@ -1,6 +1,6 @@
 import { Server, Socket } from "socket.io";
 import { prisma } from "../lib/prisma";
-import { canAccessSession } from "../lib/session-access";
+import { canAccessSession, findSessionByApiKey, sessionKeyRole } from "../lib/session-access";
 import { logger } from "../lib/logger";
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
@@ -77,6 +77,17 @@ export function setupSocket(io: Server) {
                 (socket.handshake.query?.apiKey as string);
 
             if (apiKey && typeof apiKey === "string") {
+                // A session's own key may only join that session's room
+                const keySession = await findSessionByApiKey(apiKey);
+                if (keySession) {
+                    socket.data.user = {
+                        id: keySession.user.id,
+                        role: sessionKeyRole(keySession.id),
+                        email: keySession.user.email
+                    };
+                    return next();
+                }
+
                 const user = await prisma.user.findUnique({
                     where: { apiKey },
                     select: { id: true, role: true, email: true }

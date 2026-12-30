@@ -54,7 +54,7 @@ export class WhatsAppManager {
     private async checkIngestHealth(staleIngestMs: number, restartCooldownMs: number) {
         const rows = await prisma.session.findMany({
             where: { status: { in: ["CONNECTED", "DISCONNECTED"] } },
-            select: { id: true, sessionId: true, status: true, userId: true }
+            select: { id: true, sessionId: true, status: true, userId: true, saveMessages: true }
         });
 
         for (const row of rows) {
@@ -74,6 +74,9 @@ export class WhatsAppManager {
             }
 
             if (!live || live.status !== "CONNECTED") continue;
+
+            // Connector sessions store no messages, so there is no ingest to measure
+            if (!row.saveMessages) continue;
 
             const latest = await prisma.message.findFirst({
                 where: { sessionId: row.id },
@@ -145,7 +148,7 @@ export class WhatsAppManager {
         logger.success("Manager", `Loaded ${started} sessions (${sessions.length - started} idle skipped).`);
     }
 
-    async createSession(userId: string, name: string, customSessionId?: string) {
+    async createSession(userId: string, name: string, customSessionId?: string, saveMessages: boolean = true) {
         if (!this.io && (global as any).io) {
             this.io = (global as any).io;
         }
@@ -163,6 +166,7 @@ export class WhatsAppManager {
                 name,
                 sessionId,
                 status: "STOPPED", // Default: stopped, user must click Start
+                saveMessages,
                 botConfig: {
                     create: {
                         enabled: true,

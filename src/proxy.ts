@@ -44,7 +44,7 @@ export async function proxy(request: NextRequest) {
             // Defense-in-depth: validate API key immediately
             const user = await validateApiKey(request);
             if (!user) {
-                return NextResponse.json({ error: "Invalid API key" }, { status: 401 });
+                return NextResponse.json({ error: "Invalid API key, or this session key is not allowed on this endpoint" }, { status: 401 });
             }
             return NextResponse.next();
         }

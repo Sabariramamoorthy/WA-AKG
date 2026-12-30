@@ -501,7 +501,8 @@ All endpoints require authentication via:
                                         required: ["name"],
                                         properties: {
                                             name: { type: "string", example: "Sales Bot", description: "Display name for the session" },
-                                            sessionId: { type: "string", example: "sales-01", description: "Unique session ID (auto-generated if not provided)" }
+                                            sessionId: { type: "string", example: "sales-01", description: "Unique session ID (auto-generated if not provided)" },
+                                            saveMessages: { type: "boolean", default: true, description: "Set to false for a connector session: messages are sent and delivered to webhooks but not stored" }
                                         }
                                     },
                                     example: {

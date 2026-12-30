@@ -1,6 +1,6 @@
 import { NextResponse, NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getAuthenticatedUser, canAccessSession } from "@/lib/api-auth";
+import { getAuthenticatedUser, canAccessSession, globalWebhookOwnerId } from "@/lib/api-auth";
 
 export async function PUT(
     request: NextRequest,
@@ -42,7 +42,7 @@ export async function PUT(
                 id,
                 OR: [
                     { sessionId: session.id },
-                    { sessionId: null, userId: user.id }
+                    { sessionId: null, userId: globalWebhookOwnerId(user) }
                 ]
             }
         });
@@ -113,7 +113,7 @@ export async function DELETE(
                 id,
                 OR: [
                     { sessionId: session.id },
-                    { sessionId: null, userId: user.id }
+                    { sessionId: null, userId: globalWebhookOwnerId(user) }
                 ]
             }
         });

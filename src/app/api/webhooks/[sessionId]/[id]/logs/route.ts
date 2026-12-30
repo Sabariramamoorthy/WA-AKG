@@ -1,6 +1,6 @@
 import { NextResponse, NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getAuthenticatedUser, canAccessSession } from "@/lib/api-auth";
+import { getAuthenticatedUser, canAccessSession, globalWebhookOwnerId } from "@/lib/api-auth";
 export async function GET(
     request: NextRequest,
     { params }: { params: Promise<{ sessionId: string; id: string }> }
@@ -41,7 +41,7 @@ export async function GET(
             id,
             OR: [
                 { sessionId: session.id },
-                { sessionId: null, userId: user.id }
+                { sessionId: null, userId: globalWebhookOwnerId(user) }
             ]
         }
     });

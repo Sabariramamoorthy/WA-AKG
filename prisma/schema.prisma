@@ -59,6 +59,11 @@ model Session {
   status      String    @default("DISCONNECTED") // CONNECTED, DISCONNECTED, ZOMBIE
   qr          String?   @db.Text
   config      Json?     // Store instance specific config (e.g. "read_receipts": true)
+  // false = connector mode: messages are relayed to webhooks but never stored
+  saveMessages Boolean  @default(true)
+  // SHA-256 of this session's own API key; the key itself is shown once and never stored
+  apiKeyHash  String?   @unique
+  apiKeyCreatedAt DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 

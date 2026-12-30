@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card";
 import { toast } from "sonner";
-import { ArrowLeft, Play, Square, RotateCcw, LogOut, Power, Trash2, QrCode, Activity, HardDrive, Wifi, MemoryStick, Copy, Check } from "lucide-react";
+import { ArrowLeft, Play, Square, RotateCcw, LogOut, Power, Trash2, QrCode, Activity, HardDrive, Wifi, MemoryStick, Copy, Check, KeyRound } from "lucide-react";
 import Link from "next/link";
 import { io, Socket } from "socket.io-client";
 import { QRCodeSVG } from "qrcode.react";
@@ -53,6 +53,56 @@ export default function SessionDetailPage() {
     const [phoneNumber, setPhoneNumber] = useState("");
     const [pairingCode, setPairingCode] = useState<string | null>(null);
     const [isPairing, setIsPairing] = useState(false);
+    // Session API key: null status = not allowed to manage it (shared access)
+    const [keyStatus, setKeyStatus] = useState<{ hasKey: boolean; createdAt: string | null } | null>(null);
+    const [newApiKey, setNewApiKey] = useState<string | null>(null);
+    const [keyBusy, setKeyBusy] = useState(false);
+
+    const fetchKeyStatus = async () => {
+        try {
+            const res = await fetch(`/api/sessions/${sessionId}/api-key`);
+            const body = await res.json();
+            setKeyStatus(res.ok ? body.data : null);
+        } catch {
+            setKeyStatus(null);
+        }
+    };
+
+    useEffect(() => {
+        fetchKeyStatus();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sessionId]);
+
+    const generateKey = async () => {
+        setKeyBusy(true);
+        try {
+            const res = await fetch(`/api/sessions/${sessionId}/api-key`, { method: 'POST' });
+            const body = await res.json();
+            if (!res.ok || !body?.data?.apiKey) throw new Error();
+            setNewApiKey(body.data.apiKey);
+            setKeyStatus({ hasKey: true, createdAt: body.data.createdAt });
+            toast.success(t("apiKeyGenerated"));
+        } catch {
+            toast.error(t("apiKeyFailed"));
+        } finally {
+            setKeyBusy(false);
+        }
+    };
+
+    const revokeKey = async () => {
+        setKeyBusy(true);
+        try {
+            const res = await fetch(`/api/sessions/${sessionId}/api-key`, { method: 'DELETE' });
+            if (!res.ok) throw new Error();
+            setNewApiKey(null);
+            setKeyStatus({ hasKey: false, createdAt: null });
+            toast.success(t("apiKeyRevoked"));
+        } catch {
+            toast.error(t("apiKeyFailed"));
+        } finally {
+            setKeyBusy(false);
+        }
+    };
 
     const fetchSession = async () => {
         try {
@@ -400,6 +450,77 @@ export default function SessionDetailPage() {
                         </div>
                     </CardContent>
                 </Card>
+
+                {/* Session API Key (owner only) */}
+                {keyStatus && (
+                    <Card className="md:col-span-3">
+                        <CardHeader>
+                            <CardTitle className="flex items-center gap-2">
+                                <KeyRound className="h-5 w-5" /> {t("apiKeyTitle")}
+                            </CardTitle>
+                            <CardDescription>{t("apiKeyDesc")}</CardDescription>
+                        </CardHeader>
+                        <CardContent className="space-y-4">
+                            {newApiKey ? (
+                                <div className="space-y-2">
+                                    <div className="flex gap-2">
+                                        <Input readOnly value={newApiKey} className="font-mono text-xs" />
+                                        <Button variant="outline" onClick={() => copyToClipboard(newApiKey)}>
+                                            <Copy className="mr-2 h-4 w-4" /> {t("apiKeyCopy")}
+                                        </Button>
+                                    </div>
+                                    <p className="text-xs text-amber-600">{t("apiKeyShownOnce")}</p>
+                                </div>
+                            ) : (
+                                <p className="text-sm text-muted-foreground">
+                                    {keyStatus.hasKey
+                                        ? t("apiKeyActive", { date: keyStatus.createdAt ? new Date(keyStatus.createdAt).toLocaleString() : "-" })
+                                        : t("apiKeyNone")}
+                                </p>
+                            )}
+                            <div className="flex flex-wrap gap-2">
+                                {keyStatus.hasKey ? (
+                                    <AlertDialog>
+                                        <AlertDialogTrigger asChild>
+                                            <Button variant="outline" disabled={keyBusy}>{t("apiKeyRegenerate")}</Button>
+                                        </AlertDialogTrigger>
+                                        <AlertDialogContent>
+                                            <AlertDialogHeader>
+                                                <AlertDialogTitle>{t("apiKeyRegenerateTitle")}</AlertDialogTitle>
+                                                <AlertDialogDescription>{t("apiKeyRegenerateDesc")}</AlertDialogDescription>
+                                            </AlertDialogHeader>
+                                            <AlertDialogFooter>
+                                                <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
+                                                <AlertDialogAction onClick={generateKey}>{t("apiKeyRegenerate")}</AlertDialogAction>
+                                            </AlertDialogFooter>
+                                        </AlertDialogContent>
+                                    </AlertDialog>
+                                ) : (
+                                    <Button onClick={generateKey} disabled={keyBusy}>{t("apiKeyGenerate")}</Button>
+                                )}
+                                {keyStatus.hasKey && (
+                                    <AlertDialog>
+                                        <AlertDialogTrigger asChild>
+                                            <Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50" disabled={keyBusy}>
+                                                {t("apiKeyRevoke")}
+                                            </Button>
+                                        </AlertDialogTrigger>
+                                        <AlertDialogContent>
+                                            <AlertDialogHeader>
+                                                <AlertDialogTitle>{t("apiKeyRevokeTitle")}</AlertDialogTitle>
+                                                <AlertDialogDescription>{t("apiKeyRevokeDesc")}</AlertDialogDescription>
+                                            </AlertDialogHeader>
+                                            <AlertDialogFooter>
+                                                <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
+                                                <AlertDialogAction onClick={revokeKey} className="bg-red-600 hover:bg-red-700">{t("apiKeyRevoke")}</AlertDialogAction>
+                                            </AlertDialogFooter>
+                                        </AlertDialogContent>
+                                    </AlertDialog>
+                                )}
+                            </div>
+                        </CardContent>
+                    </Card>
+                )}
             </div>
         </div>
     );

@@ -3,6 +3,7 @@ import { prisma } from "./prisma";
 import { NextRequest } from "next/server";
 import { auth } from "./auth";
 import { logger } from "./logger";
+import { SESSION_KEY_PREFIX, findSessionByApiKey, sessionKeyAllowsRequest, sessionKeyRole } from "./session-access";
 
 // Role hierarchy for permission checks
 const ROLE_HIERARCHY = {
@@ -24,7 +25,17 @@ export async function validateApiKey(request: NextRequest) {
     }
 
     try {
-        const user = await prisma.user.findUnique({
+        // A session's own key: valid only on that session's endpoints
+        if (apiKey.startsWith(SESSION_KEY_PREFIX)) {
+            const session = await findSessionByApiKey(apiKey);
+            if (!session) return null;
+            if (!sessionKeyAllowsRequest(request.method, request.nextUrl.pathname, session.sessionId)) {
+                return null;
+            }
+            return { ...session.user, role: sessionKeyRole(session.id) as string };
+        }
+
+        const user: { id: string; email: string; name: string | null; role: string } | null = await prisma.user.findUnique({
             where: { apiKey },
             select: { id: true, email: true, name: true, role: true }
         });
@@ -52,7 +63,7 @@ export async function getAuthenticatedUser(request?: NextRequest) {
     const session = await auth();
     if (session?.user?.id) {
         // Fetch full user data including role
-        const user = await prisma.user.findUnique({
+        const user: { id: string; email: string; name: string | null; role: string } | null = await prisma.user.findUnique({
             where: { id: session.user.id },
             select: { id: true, email: true, name: true, role: true }
         });
@@ -74,7 +85,9 @@ export {
     isAdmin,
     canAccessSession,
     isSessionOwner,
-    getAccessibleSessions
+    getAccessibleSessions,
+    sessionKeyScope,
+    globalWebhookOwnerId
 } from "./session-access";
 export type { Role } from "./session-access";
 

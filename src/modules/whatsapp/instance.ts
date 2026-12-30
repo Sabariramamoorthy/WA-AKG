@@ -20,6 +20,9 @@ import { logger } from "@/lib/logger";
 import { resolveOutgoingMedia } from "@/lib/outgoing-media";
 import { isInteractiveContent, handleInteractiveMessageDispatch } from "./interactive";
 
+/** How many sent messages a connector session keeps in memory for WhatsApp's resend requests. */
+const SENT_CACHE_MAX = 1000;
+
 /** Soft cap for logging / backoff only — we no longer permanent-stop after N flaps. */
 const RECONNECT_BACKOFF_CAP_MS = 5 * 60 * 1000;
 
@@ -57,6 +60,10 @@ export class WhatsAppInstance {
     config: any = {};
     startTime: Date | null = null;
     pairingCode: string | null = null;
+    /** false = connector mode: messages are relayed to webhooks, never stored */
+    saveMessages: boolean = true;
+    /** Connector mode only: recently sent messages by id, since there is no Message row to resend from */
+    private sentCache = new Map<string, any>();
 
     isStopped: boolean = false;
     private reconnectCount: number = 0;
@@ -128,6 +135,8 @@ export class WhatsAppInstance {
             return;
         }
         this.config = sessionData?.config || {};
+        const saveMessages = sessionData.saveMessages;
+        this.saveMessages = saveMessages;
         const botConfig = (sessionData as any)?.botConfig;
 
         // Drop previous socket before opening a new one (avoids duplicate event handlers).
@@ -143,7 +152,8 @@ export class WhatsAppInstance {
         // Baileys skips waiting for RECENT history when accountSyncCounter > 0 (reconnect).
         // If this session has gone stale (no DB messages for a while), reset the counter so
         // we re-enter the initial-sync wait and can receive a RECENT push when WhatsApp sends one.
-        try {
+        // A connector session stores no messages, so it has no history to catch up on.
+        if (saveMessages) try {
             const latest = await prisma.message.findFirst({
                 where: { sessionId: sessionData.id },
                 orderBy: { timestamp: "desc" },
@@ -180,11 +190,14 @@ export class WhatsAppInstance {
             // Changing this on an already-linked device causes immediate 405/disconnect loops.
             browser: ["Ubuntu", "Chrome", "20.0.04"],
             markOnlineOnConnect: botConfig?.alwaysOnline ?? true,
-            syncFullHistory: true,
+            // Connector sessions don't ask for old chats: the messages would be thrown away.
+            // They keep Baileys' default sync, which still delivers the contact list.
+            syncFullHistory: saveMessages,
             // Default Baileys skips FULL history sync; allow all types so catch-up can land.
-            shouldSyncHistoryMessage: () => true,
+            ...(saveMessages ? { shouldSyncHistoryMessage: () => true } : {}),
             getMessage: async (key) => {
                 if (!key?.id) return undefined;
+                if (!saveMessages) return this.sentCache.get(key.id);
                 try {
                     const saved = await prisma.message.findFirst({
                         where: { sessionId: sessionData.id, keyId: key.id },
@@ -225,6 +238,22 @@ export class WhatsAppInstance {
             }
             return originalSendMessage(jid, content, options);
         } as any;
+
+        if (!saveMessages) {
+            // Remember what this session sent, so a recipient's resend request can be answered
+            const cache = this.sentCache;
+            const wrappedSend = this.socket.sendMessage.bind(this.socket) as any;
+            this.socket.sendMessage = async function (jid: string, content: any, options?: any) {
+                const sent = await wrappedSend(jid, content, options);
+                if (sent?.key?.id && sent.message) {
+                    cache.set(sent.key.id, sent.message);
+                    if (cache.size > SENT_CACHE_MAX) {
+                        cache.delete(cache.keys().next().value as string);
+                    }
+                }
+                return sent;
+            } as any;
+        }
 
         // Bind Store for DB Sync
         bindSessionStore(this.socket, this.sessionId, this.io);
@@ -348,9 +377,11 @@ export class WhatsAppInstance {
                 logger.success("Instance", `Session ${this.sessionId} connected and synced successfully`);
 
                 // On-demand / full-history catch-up when the DB is behind the phone.
-                this.backfillStaleChats().catch((e) =>
-                    logger.warn("Instance", `Stale chat backfill failed for ${this.sessionId}`, e)
-                );
+                if (this.saveMessages) {
+                    this.backfillStaleChats().catch((e) =>
+                        logger.warn("Instance", `Stale chat backfill failed for ${this.sessionId}`, e)
+                    );
+                }
             }
         } catch (error: any) {
             if (error.code === 'P2025') {
@@ -506,5 +537,6 @@ export class WhatsAppInstance {
         } catch { /* ignore */ }
         this.socket = null;
         this.reconnectCount = 0;
+        this.sentCache.clear();
     }
 }
