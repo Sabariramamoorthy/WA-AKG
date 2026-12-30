@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardFooter, CardDescription }
 import { useRouter } from 'next/navigation';
 import { toast } from "sonner";
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { Smartphone, Plus, Trash2, Settings, RefreshCw, Power, UserPlus } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { useTranslations } from "next-intl";
@@ -27,6 +28,7 @@ type Session = {
     sessionId: string;
     status: string;
     qr?: string | null;
+    saveMessages?: boolean;
     user?: {
         name: string | null;
         email: string;
@@ -38,6 +40,7 @@ export function SessionManager({ user }: { user: any }) {
     const [sessions, setSessions] = useState<Session[]>([]);
     const [newSessionName, setNewSessionName] = useState("");
     const [newSessionId, setNewSessionId] = useState("");
+    const [saveMessages, setSaveMessages] = useState(true);
     const [loading, setLoading] = useState(false);
     const [socket, setSocket] = useState<Socket | null>(null);
     const router = useRouter();
@@ -103,7 +106,8 @@ export function SessionManager({ user }: { user: any }) {
                 body: JSON.stringify({
                     userId: user.id,
                     name: newSessionName,
-                    sessionId: newSessionId || undefined // Optional, backend will generate if empty
+                    sessionId: newSessionId || undefined, // Optional, backend will generate if empty
+                    saveMessages
                 })
             });
             const responseData = await res.json();
@@ -114,6 +118,7 @@ export function SessionManager({ user }: { user: any }) {
             setSessions([...sessions, session]);
             setNewSessionName("");
             setNewSessionId("");
+            setSaveMessages(true);
             toast.success(t("createdSuccess"));
 
             // Optionally redirect immediately or let user choose
@@ -167,6 +172,20 @@ export function SessionManager({ user }: { user: any }) {
                             {loading ? t("creatingButton") : t("createButton")}
                         </Button>
                     </div>
+                    <div className="mt-4 flex items-start gap-3">
+                        <Switch
+                            id="session-save-messages"
+                            checked={saveMessages}
+                            onCheckedChange={setSaveMessages}
+                            className="mt-0.5"
+                        />
+                        <div className="space-y-1">
+                            <Label htmlFor="session-save-messages">{t("saveMessagesLabel")}</Label>
+                            <p className="text-xs text-muted-foreground">
+                                {saveMessages ? t("saveMessagesOnHint") : t("saveMessagesOffHint")}
+                            </p>
+                        </div>
+                    </div>
                 </CardContent>
             </Card>
 
@@ -200,7 +219,14 @@ export function SessionManager({ user }: { user: any }) {
                                     {sessions.map(session => (
                                         <TableRow key={session.id} className="hover:bg-muted/20 dark:hover:bg-muted/5 transition-colors">
                                             <TableCell className="px-5 py-3 font-medium">
-                                                <div className="font-semibold text-slate-800 dark:text-slate-200 text-sm">{session.name}</div>
+                                                <div className="font-semibold text-slate-800 dark:text-slate-200 text-sm flex items-center gap-2">
+                                                    {session.name}
+                                                    {session.saveMessages === false && (
+                                                        <Badge variant="outline" className="text-[10px] font-medium px-1.5 py-0">
+                                                            {t("connectorBadge")}
+                                                        </Badge>
+                                                    )}
+                                                </div>
                                                 <div className="text-[11px] text-muted-foreground font-mono mt-0.5">{session.sessionId}</div>
                                             </TableCell>
                                             <TableCell className="py-3">

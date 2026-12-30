@@ -1,6 +1,8 @@
 ## [Unreleased]
 
 ### Added
+- **Session API keys**: each session can have its own key (`was_...`), generated on the session page or with `POST /api/sessions/{sessionId}/api-key`. It works only on that session's endpoints, so it is safe to place in a customer's application. Only a hash is stored; the key is shown once.
+- **Connector sessions**: a new "Save messages" switch when creating a session (`saveMessages` in `POST /api/sessions`, on by default). Turned off, the session sends messages and delivers them to webhooks but stores no messages, chat history or webhook payloads.
 - **MCP server**: `POST /api/mcp/[sessionId]` lets Claude Code and other MCP clients read and send WhatsApp messages for one session, authenticated with an API key. Add `?readonly=true` to leave out the sending tools. See `docs/MCP.md`.
 
 ### Security

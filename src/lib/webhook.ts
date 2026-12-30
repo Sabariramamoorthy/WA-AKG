@@ -41,7 +41,7 @@ export async function dispatchWebhook(
         // Get the session to find the userId
         const session = await prisma.session.findUnique({
             where: { sessionId },
-            select: { id: true, userId: true }
+            select: { id: true, userId: true, saveMessages: true }
         });
 
         if (!session) {
@@ -94,7 +94,7 @@ export async function dispatchWebhook(
             }
 
             // Send webhook in background
-            sendWebhookRequest(webhook.url, payload, webhook.secret, webhook.id).catch(err => {
+            sendWebhookRequest(webhook.url, payload, webhook.secret, webhook.id, session.saveMessages).catch(err => {
                 logger.error("Webhook", `Webhook ${webhook.id} failed:`, err);
             });
         }
@@ -133,7 +133,13 @@ function jsonReplacer(key: string, value: any) {
  * Send HTTP POST request to webhook endpoint
  * Records delivery log to database
  */
-async function sendWebhookRequest(url: string, payload: WebhookPayload, secret?: string | null, webhookId?: string) {
+async function sendWebhookRequest(
+    url: string,
+    payload: WebhookPayload,
+    secret?: string | null,
+    webhookId?: string,
+    logPayloadData: boolean = true
+) {
     const startedAt = Date.now();
     const body = JSON.stringify(payload, jsonReplacer);
 
@@ -194,7 +200,11 @@ async function sendWebhookRequest(url: string, payload: WebhookPayload, secret?:
             status: errorMessage ? "FAILED" : "SUCCESS",
             requestUrl: url,
             requestHeaders: headers,
-            requestBody: payload,
+            // Connector sessions (saveMessages off) keep no message content, so the
+            // delivery log records that the event was sent but not what it held.
+            requestBody: logPayloadData
+                ? payload
+                : { event: payload.event, sessionId: payload.sessionId, timestamp: payload.timestamp },
             responseStatusCode: response?.status ?? null,
             responseBody: responseBody ?? null,
             responseTimeMs,

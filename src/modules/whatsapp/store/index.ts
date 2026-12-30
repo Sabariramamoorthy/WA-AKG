@@ -9,26 +9,57 @@ import { Server } from "socket.io";
 import { logger } from "@/lib/logger";
 import { statusesBefore, toMessageStatus } from "../message-status";
 
+/**
+ * Connector sessions (saveMessages off) have no Message rows to de-duplicate
+ * against, so remember the ids of recently relayed messages in memory instead.
+ */
+const RELAYED_IDS_MAX = 5000;
+const relayedIds = new Map<string, Set<string>>();
+
+function alreadyRelayed(dbSessionId: string, keyId: string): boolean {
+    let seen = relayedIds.get(dbSessionId);
+    if (!seen) {
+        seen = new Set();
+        relayedIds.set(dbSessionId, seen);
+    }
+    if (seen.has(keyId)) return true;
+    seen.add(keyId);
+    if (seen.size > RELAYED_IDS_MAX) {
+        // Sets iterate in insertion order, so the first entry is the oldest
+        seen.delete(seen.values().next().value as string);
+    }
+    return false;
+}
+
 export const bindSessionStore = (sock: WASocket, sessionId: string, io: Server | null) => {
     // Set start time for uptime command
     setSessionStartTime(sessionId);
 
     // First, get the database Session ID (cuid)
     let dbSessionId: string | null = null;
+    // false = connector mode: relay messages to webhooks, store none of them
+    let saveMessages = true;
 
-    // Initialize by fetching the session ID
-    (async () => {
+    const loadSession = async () => {
         const session = await prisma.session.findUnique({
             where: { sessionId },
-            select: { id: true }
+            select: { id: true, saveMessages: true }
         });
         if (session) {
             dbSessionId = session.id;
-            logger.info("Store", `Message store initialized for session ${sessionId} (db: ${dbSessionId})`);
+            saveMessages = session.saveMessages;
+        }
+        return session;
+    };
+
+    // Initialize by fetching the session ID
+    loadSession().then((session) => {
+        if (session) {
+            logger.info("Store", `Message store initialized for session ${sessionId} (db: ${dbSessionId}, ${saveMessages ? "saving messages" : "connector mode, messages not saved"})`);
         } else {
             logger.error("Store", `Session ${sessionId} not found for message store`);
         }
-    })();
+    }).catch((e) => logger.error("Store", `Failed to load session ${sessionId} for message store`, e));
 
     // Handle Messages
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
@@ -46,9 +77,7 @@ export const bindSessionStore = (sock: WASocket, sessionId: string, io: Server |
 
         // Ensure we have the database session ID
         if (!dbSessionId) {
-            const session = await prisma.session.findUnique({ where: { sessionId }, select: { id: true } });
-            if (!session) return;
-            dbSessionId = session.id;
+            if (!(await loadSession()) || !dbSessionId) return;
         }
 
         const processedMessages = [];
@@ -65,7 +94,7 @@ export const bindSessionStore = (sock: WASocket, sessionId: string, io: Server |
                     await sock.readMessages([msg.key]);
                 }
 
-                const savedMessage = await processAndSaveMessage(msg, dbSessionId, sessionId, type === 'notify', sock, config, io);
+                const savedMessage = await processAndSaveMessage(msg, dbSessionId, sessionId, type === 'notify', sock, config, io, saveMessages);
                 if (savedMessage) {
                     processedMessages.push(savedMessage);
                 }
@@ -98,13 +127,11 @@ export const bindSessionStore = (sock: WASocket, sessionId: string, io: Server |
 
         // Ensure we have the database session ID
         if (!dbSessionId) {
-            const session = await prisma.session.findUnique({ where: { sessionId }, select: { id: true } });
-            if (!session) return;
-            dbSessionId = session.id;
+            if (!(await loadSession()) || !dbSessionId) return;
         }
 
-        // Save all historical messages
-        if (messages && messages.length > 0) {
+        // Save all historical messages (a connector session keeps none)
+        if (saveMessages && messages && messages.length > 0) {
             logger.info("Store", `Syncing ${messages.length} historical messages...`);
             for (const msg of messages) {
                 try {
@@ -126,9 +153,7 @@ export const bindSessionStore = (sock: WASocket, sessionId: string, io: Server |
     sock.ev.on('contacts.upsert', async (contacts) => {
         // Ensure we have the database session ID
         if (!dbSessionId) {
-            const session = await prisma.session.findUnique({ where: { sessionId }, select: { id: true } });
-            if (!session) return;
-            dbSessionId = session.id;
+            if (!(await loadSession()) || !dbSessionId) return;
         }
 
         for (const c of contacts) {
@@ -180,10 +205,12 @@ export const bindSessionStore = (sock: WASocket, sessionId: string, io: Server |
                 const status = toMessageStatus(update.update?.status);
                 if (!status) continue; // Not a status change
 
-                await prisma.message.updateMany({
-                    where: { sessionId: dbSessionId, keyId, status: { in: statusesBefore(status) } },
-                    data: { status }
-                });
+                if (saveMessages) {
+                    await prisma.message.updateMany({
+                        where: { sessionId: dbSessionId, keyId, status: { in: statusesBefore(status) } },
+                        data: { status }
+                    });
+                }
 
                 // Dispatch webhook for message status update
                 dispatchWebhook(sessionId, "message.status", {
@@ -270,7 +297,8 @@ async function processAndSaveMessage(
     triggerWebhook: boolean,
     sock?: WASocket,
     config?: any,
-    io?: Server | null
+    io?: Server | null,
+    saveMessages: boolean = true
 ) {
     const keyId = msg.key.id;
     const remoteJid = msg.key.remoteJid;
@@ -303,10 +331,12 @@ async function processAndSaveMessage(
                 else if (normalizedEdit?.extendedTextMessage?.text) newText = normalizedEdit.extendedTextMessage.text;
 
                 // Update DB safely
-                await prisma.message.updateMany({
-                    where: { sessionId: dbSessionId, keyId: targetKeyId },
-                    data: { content: newText } // Note: we don't update timestamp of original
-                });
+                if (saveMessages) {
+                    await prisma.message.updateMany({
+                        where: { sessionId: dbSessionId, keyId: targetKeyId },
+                        data: { content: newText } // Note: we don't update timestamp of original
+                    });
+                }
 
                 // Trigger Webhook
                 if (triggerWebhook) {
@@ -323,9 +353,9 @@ async function processAndSaveMessage(
 
         // Message Revoke/Deleted (Type 0)
         if (pMessage?.type === 0 && targetKeyId) {
-            // Check anti-delete config
+            // Check anti-delete config (nothing stored to preserve in connector mode)
             let antiDeleteEnabled = false;
-            try {
+            if (saveMessages) try {
                 const s = await prisma.session.findUnique({
                     where: { sessionId },
                     select: { config: true }
@@ -354,7 +384,7 @@ async function processAndSaveMessage(
                         timestamp: updated.timestamp instanceof Date ? updated.timestamp.toISOString() : updated.timestamp
                     }]);
                 }
-            } else {
+            } else if (saveMessages) {
                 // Normal: mark as deleted
                 await prisma.message.updateMany({
                     where: { sessionId: dbSessionId, keyId: targetKeyId },
@@ -389,11 +419,16 @@ async function processAndSaveMessage(
 
     // Check if message already exists to avoid duplicates
     // Baileys 'notify' event can sometimes trigger multiple times or for history
-    // Baileys 'notify' event can sometimes trigger multiple times or for history
-    const existingMessage = await prisma.message.findUnique({
-        where: { sessionId_keyId: { sessionId: dbSessionId, keyId: keyId! } },
-        select: { id: true, status: true }
-    });
+    if (!saveMessages && alreadyRelayed(dbSessionId, keyId)) {
+        return null;
+    }
+
+    const existingMessage = saveMessages
+        ? await prisma.message.findUnique({
+            where: { sessionId_keyId: { sessionId: dbSessionId, keyId: keyId! } },
+            select: { id: true, status: true }
+        })
+        : null;
 
     if (existingMessage) {
         // Message exists! Update status if changed, but DO NOT re-trigger webhooks/bot
@@ -544,26 +579,37 @@ async function processAndSaveMessage(
     }
 
     try {
-        const newMessage = await prisma.message.create({
-            data: {
-                sessionId: dbSessionId,
-                remoteJid: normalizeJid(normalizedRemoteJid),
-                senderJid,
-                fromMe: fromMe || false,
-                keyId,
-                pushName,
-                type: messageType as any,
-                content: text,
-                mediaUrl: fileUrl, // Save Media URL
-                status: fromMe ? "SENT" : "PENDING",
-                timestamp,
-                quoteId
-            }
-        });
-        
+        const messageData = {
+            sessionId: dbSessionId,
+            remoteJid: normalizeJid(normalizedRemoteJid),
+            senderJid,
+            fromMe: fromMe || false,
+            keyId,
+            pushName,
+            type: messageType as any,
+            content: text,
+            mediaUrl: fileUrl, // Save Media URL
+            status: (fromMe ? "SENT" : "PENDING") as "SENT" | "PENDING",
+            timestamp,
+            quoteId
+        };
+        // Connector mode: hand the message on (webhooks, bot, live socket) without a row
+        const newMessage = saveMessages
+            ? await prisma.message.create({ data: messageData })
+            : { id: keyId, ...messageData };
+
         // Ensure contact exists (Upsert Contact)
         const finalRemoteJid = normalizeJid(normalizedRemoteJid);
         if (remoteJid && !remoteJid.includes('@g.us') && !remoteJid.includes('status@broadcast')) {
+            // Without stored messages, "first message" means the contact is not known yet
+            const wantsWelcome = !fromMe && triggerWebhook && !!config?.welcomeMessage && !!sock;
+            const isNewContact = !saveMessages && wantsWelcome
+                ? !(await prisma.contact.findUnique({
+                    where: { sessionId_jid: { sessionId: dbSessionId, jid: finalRemoteJid } },
+                    select: { id: true }
+                }))
+                : false;
+
             const contactJid = finalRemoteJid; // Use fully normalized JID
             const contactData: any = {
                 sessionId: dbSessionId,
@@ -605,11 +651,13 @@ async function processAndSaveMessage(
             // Welcome Message Logic
             if (!fromMe && triggerWebhook && config?.welcomeMessage && sock) {
                 // Let's check if message count for this contact is exactly 1 (the one we just saved)
-                const msgCount = await prisma.message.count({
-                    where: { sessionId: dbSessionId, remoteJid: finalRemoteJid }
-                });
+                const isFirstMessage = saveMessages
+                    ? (await prisma.message.count({
+                        where: { sessionId: dbSessionId, remoteJid: finalRemoteJid }
+                    })) === 1
+                    : isNewContact;
 
-                if (msgCount === 1) {
+                if (isFirstMessage) {
                     logger.info("Store", `Sending welcome message to ${finalRemoteJid}`);
                     await sock.sendMessage(finalRemoteJid, { text: config.welcomeMessage });
                 }

@@ -13,6 +13,14 @@ All endpoints require one of the following authentication methods:
 | **API Key** | `X-API-Key` (header) | `X-API-Key: your-api-key-here` |
 | **Session Cookie** | `next-auth.session-token` (cookie) | Automatically managed by browser |
 
+### Session API keys
+
+An account API key (`wag_...`) reaches every session the account owns. To give one application access to a single session, use that session's own key (`was_...`) in the same `X-API-Key` header.
+
+- Generate it on the session page, or with `POST /sessions/{sessionId}/api-key` (owner only). The key is returned once; only a hash is stored. `GET` reports whether a key exists, `DELETE` revokes it, and `POST` again replaces it.
+- It works on endpoints whose path contains its own session ID: `/sessions/{sessionId}` (details, QR, start, stop, restart, logout, pairing, settings, bot config), `/messages`, `/chat`, `/contacts`, `/groups`, `/labels`, `/profile`, `/scheduler`, `/autoreplies`, `/webhooks`, `/mcp`, `/system/monitor/{sessionId}`, and `GET /media/{filename}` for that session's files.
+- It is refused everywhere else, including listing or creating sessions. It also cannot share the session, delete it, or manage its own key.
+
 ## 📋 Common Parameters
 
 | Parameter | Format | Example |
@@ -1234,13 +1242,15 @@ Content-Type: application/json
 | :--- | :--- | :--- | :--- |
 | `name` | string | ✅ Yes | Display name for the session |
 | `sessionId` | string | No | Unique session ID (auto-generated if not provided) |
+| `saveMessages` | boolean | No | Default `true`. Set to `false` for a connector session: messages are sent and delivered to webhooks, but no messages or chat history are stored |
 
 **Example:**
 
 ```json
 {
   "name": "Marketing Bot",
-  "sessionId": "marketing-1"
+  "sessionId": "marketing-1",
+  "saveMessages": false
 }
 ```
 
